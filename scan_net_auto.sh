@@ -18,6 +18,38 @@ print_command() {
 } 
 export -f print_command
 
+# Fonction pour afficher une barre de progression simple
+show_progress_spinner() {
+  local pid=$1
+  local message="$2"
+  local spinner=( '⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏' )
+  local i=0
+  
+  while kill -0 $pid 2>/dev/null; do
+    echo -ne "\r\033[K${message} ${spinner[$((i % ${#spinner[@]}))]}"
+    ((i++))
+    sleep 0.1
+  done
+  echo -ne "\r\033[K${message} ✓\n"
+}
+export -f show_progress_spinner
+
+# Fonction pour afficher une barre de progression avec pourcentage
+show_progress_bar() {
+  local current=$1
+  local total=$2
+  local message="$3"
+  local width=30
+  local percent=$((current * 100 / total))
+  local filled=$((width * current / total))
+  
+  printf "\r\033[K%s [%-${width}s] %d%%" "$message" "$(printf '=%.0s' $(seq 1 $filled))" "$percent"
+  if [ $current -eq $total ]; then
+    echo " ✓"
+  fi
+}
+export -f show_progress_bar
+
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTDIR="scan_report_${TIMESTAMP}"
 mkdir -p "${OUTDIR}"
@@ -102,8 +134,10 @@ NETWORK="${NETWORK_CIDR}"
 
 # 3) Ping sweep (nmap -sn)
 echo "1) Ping-sweep avec nmap -sn sur ${NETWORK} ..."
-# print_command "sudo nmap -sn "${NETWORK}" -oG "${PING_SWEEP_GREP}" >/dev/null"
-sudo nmap -sn "${NETWORK}" -oG "${PING_SWEEP_GREP}" >/dev/null
+# Lancer le ping sweep en arrière-plan et afficher la progression
+(sudo nmap -sn "${NETWORK}" -oG "${PING_SWEEP_GREP}" >/dev/null) &
+ping_pid=$!
+show_progress_spinner $ping_pid "   Ping sweep en cours"
 
 awk '/Up$/{print $2}' "${PING_SWEEP_GREP}" | sort -u > "${HOSTS_UP_LIST}" || true
 NUM_HOSTS=$(wc -l < "${HOSTS_UP_LIST}" | tr -d ' ')
@@ -145,9 +179,25 @@ scan_one() {
 }
 export -f scan_one
 
-cat "${HOSTS_UP_LIST}" | xargs -n1 -P "${PARALLEL}" -I{} bash -c 'scan_one "$@"' _ {}
+# Scan avec suivi de progression
+{
+  TOTAL_HOSTS=$(wc -l < "${HOSTS_UP_LIST}" | tr -d ' ')
+  SCANNED=0
+  
+  while IFS= read -r ip; do
+    ((SCANNED++))
+    show_progress_bar $SCANNED $TOTAL_HOSTS "   Scan en cours"
+    scan_one "$ip"
+  done < "${HOSTS_UP_LIST}"
+  
+  # Afficher 100% une fois terminé
+  show_progress_bar $TOTAL_HOSTS $TOTAL_HOSTS "   Scan en cours"
+} &
 
-echo "Scans terminés."
+scan_pid=$!
+wait $scan_pid
+
+echo
 
 # 5) Génération du rapport texte lisible, rapport simplifié et CSV
 echo "3) Génération du rapport texte complet, simplifié et CSV..."
