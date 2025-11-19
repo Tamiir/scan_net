@@ -224,9 +224,16 @@ set +euo pipefail
     if [ -f "$nmap_file" ]; then
       echo "  Services:"
       grep "^[0-9].*open" "$nmap_file" 2>/dev/null | while read -r line; do
-        service=$(echo "$line" | awk '{print $3 " (" $4 ")"}')
         port=$(echo "$line" | awk '{print $1}' | cut -d/ -f1)
-        echo "    - Port $port: $service"
+        service=$(echo "$line" | awk '{print $3}')
+        # Extraire la version complète (tout ce qui suit le service jusqu'à la fin de ligne)
+        version=$(echo "$line" | awk '{for(i=4;i<=NF;i++) printf "%s ", $i}' | sed 's/[[:space:]]*$//')
+        
+        if [ -n "$version" ]; then
+          echo "    - Port $port: $service ($version)"
+        else
+          echo "    - Port $port: $service"
+        fi
         
         # Extraire les vulnérabilités pour ce port spécifique
         port_vulns=$(awk -v p="$port" '
