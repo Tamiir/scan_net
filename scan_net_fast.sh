@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scan_net_fast.sh - Scan réseau ultra-rapide avec masscan (uniquement)
 # Script de scan réseau optimisé pour macOS
-# Usage: sudo ./scan_net_fast.sh [cible_optionnelle]
+# Usage: sudo ./scan_net_fast.sh [--verbose]
 # Dépendances: masscan, nmap (pour vulners.nse), awk, sed, xargs, mkdir, date
 
 set -euo pipefail
@@ -12,7 +12,29 @@ MASSCAN_RATE=100000          # Paquets/seconde pour masscan
 PARALLEL=6                 # Nombre de scans nmap parallèles
 NMAP_TIMEOUT="2m"          # Timeout par host
 USE_VULNERS=true           # Inclure scan vulners
+VERBOSE=false              # Afficher les commandes
 # ---------- FIN CONFIG -------
+
+# Codes couleur ANSI
+C_RESET='\033[0m'
+C_BOLD='\033[1m'
+C_RED='\033[0;31m'
+C_GREEN='\033[0;32m'
+C_YELLOW='\033[0;33m'
+C_BLUE='\033[0;34m'
+C_MAGENTA='\033[0;35m'
+C_CYAN='\033[0;36m'
+C_WHITE='\033[0;37m'
+
+# Parser les arguments
+for arg in "$@"; do
+  case $arg in
+    --verbose|-v)
+      VERBOSE=true
+      shift
+      ;;
+  esac
+done
 
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTDIR="scan_report_${TIMESTAMP}"
@@ -104,6 +126,9 @@ echo "   Rate: ${MASSCAN_RATE} paquets/sec"
 echo "   Ports: ${PORTS}"
 
 # Lancer masscan en arrière-plan
+if [ "$VERBOSE" = true ]; then
+  echo -e "${C_CYAN}${C_BOLD}[CMD]${C_RESET} ${C_YELLOW}masscan${C_RESET} ${NETWORK} ${C_MAGENTA}-p${PORTS}${C_RESET} ${C_MAGENTA}--rate=${MASSCAN_RATE}${C_RESET} ${C_MAGENTA}-oG${C_RESET} ${MASSCAN_RESULTS}"
+fi
 (sudo masscan "${NETWORK}" -p"${PORTS}" --rate="${MASSCAN_RATE}" -oG "${MASSCAN_RESULTS}" 2>/dev/null || true) &
 masscan_pid=$!
 
@@ -152,21 +177,41 @@ if [ "$USE_VULNERS" = true ]; then
   HOST_COUNT=0
   while IFS= read -r host; do
     ((HOST_COUNT++))
-    echo -ne "\r   Nmap scan [$HOST_COUNT/$NUM_HOSTS] sur $host..."
+    
+    # Extraire uniquement les ports ouverts pour ce host depuis masscan
+    host_ports=$(grep "Host: $host " "${MASSCAN_RESULTS}" 2>/dev/null | sed 's/.*Ports: //' | cut -d/ -f1 | sort -n | tr '\n' ',' | sed 's/,$//')
+    
+    if [ -z "$host_ports" ]; then
+      echo -ne "\r   Nmap scan [$HOST_COUNT/$NUM_HOSTS] sur $host... ⚠ Aucun port trouvé\n"
+      continue
+    fi
+    
+    echo -ne "\r   Nmap scan [$HOST_COUNT/$NUM_HOSTS] sur $host (ports: $host_ports)...                                                        "
     
     out_nmap="${OUTDIR}/per_host/${host}.nmap"
     out_gnmap="${OUTDIR}/per_host/${host}.gnmap"
     
-    # Nmap avec service detection + vulners
-    sudo nmap -sV --script vulners --script-args mincvss=5.0 \
-      -p"${PORTS}" \
-      --host-timeout="${NMAP_TIMEOUT}" \
-      -oN "$out_nmap" \
-      -oG "$out_gnmap" \
-      "$host" >/dev/null 2>&1 || true
+    # Nmap avec service detection + vulners UNIQUEMENT sur les ports trouvés par masscan
+    if [ "$VERBOSE" = true ]; then
+      echo ""
+      echo -e "${C_CYAN}${C_BOLD}[CMD]${C_RESET} ${C_YELLOW}nmap${C_RESET} ${C_MAGENTA}-sV --script vulners --script-args mincvss=5.0${C_RESET} ${C_MAGENTA}-p${host_ports}${C_RESET} ${C_MAGENTA}--host-timeout=${NMAP_TIMEOUT}${C_RESET} ${C_MAGENTA}-oN${C_RESET} $out_nmap ${C_MAGENTA}-oG${C_RESET} $out_gnmap ${C_GREEN}$host${C_RESET}"
+      sudo nmap -sV --script vulners --script-args mincvss=5.0 \
+        -p"${host_ports}" \
+        --host-timeout="${NMAP_TIMEOUT}" \
+        -oN "$out_nmap" \
+        -oG "$out_gnmap" \
+        "$host" || true
+    else
+      sudo nmap -sV --script vulners --script-args mincvss=5.0 \
+        -p"${host_ports}" \
+        --host-timeout="${NMAP_TIMEOUT}" \
+        -oN "$out_nmap" \
+        -oG "$out_gnmap" \
+        "$host" >/dev/null 2>&1 || true
+    fi
   done < "${HOSTS_UP_LIST}"
   
-  echo -e "\r   Nmap scan terminé ✓"
+  echo -e "\r   Nmap scan terminé ✓                                                              "
   echo
 else
   echo "2) Scan Nmap ignoré (USE_VULNERS=false)"
